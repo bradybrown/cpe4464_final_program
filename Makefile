@@ -24,7 +24,7 @@ endif
 all: json-server-$(EXEC_SUFFIX)
 
 json-server-$(EXEC_SUFFIX): json-server.c
-	$(CC) $(CFLAGS) $(OSINC) $(OSLIB) $(OSDEF) -o $@ json-server.c smartalloc.c
+	$(CC) $(CFLAGS) $(OSINC) $(OSLIB) $(OSDEF) -o $@ json-server.c
 
 
 

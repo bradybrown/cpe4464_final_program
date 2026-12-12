@@ -12,6 +12,7 @@
 #include "json-server.h"
 
 #define MAX_CLIENTS 25U
+#define MIN_CLIENT_STATE_CHUNK 4096U
 
 extern int errno;
 
@@ -68,7 +69,7 @@ int main (int argc, char *argv[]) {
     
 
     if (getsockname(fd, addr->ai_addr, &(addr->ai_addrlen)) != 0) {
-        fprintf(stderr, "getsockname failed\r\n");
+        perror("getsockname");
         freeaddrinfo(addr);
         close(fd);
         return EXIT_FAILURE;
@@ -92,8 +93,7 @@ int main (int argc, char *argv[]) {
     }
 
     printf("HTTP server is using TCP port %d\r\n", port);
-    printf("HTTPS server is using TCP port -1\r\n");
-
+    printf("HTTPS server is using TCP port -1\r\n\r\n");
     fflush(stdout);
     
 
@@ -116,6 +116,8 @@ int main (int argc, char *argv[]) {
     /* Note: It is possible that the network is too busy
      *       to send the entire buffer at once, in which case it is our
      *       responsibility to try to send the rest later. */
+
+     // Event Loop
     while (poll(clients, m, m > 1 ? -1 : 30000)) {
         int i;
 
@@ -130,6 +132,11 @@ int main (int argc, char *argv[]) {
                      *       structures to be populated with that data. */
                     clients[m].fd = accept(clients[i].fd, NULL, NULL);
 
+                    /* MALLOC some memory so we can track the state and contents
+                     of the read and write buffers for this new client */
+                    // malloc(MIN_CLIENT_STATE_CHUNK);
+
+
                     /* NOTE: This creates a new socket connected to the client,
                      *       so that the existing socket remains bound and
                      *       listening for additional connections. */
@@ -138,6 +145,7 @@ int main (int argc, char *argv[]) {
                     m++;
                 }
                 else {
+                    // Reading request state. blocking.
                     while ((n = read(clients[i].fd, buf, 80)) > 0) {
                         buf[n] = '\0';
                         printf("%s\n", buf);
@@ -168,7 +176,7 @@ int main (int argc, char *argv[]) {
 
 
 int isIPv6(const char *ip_str) {
-    while (ip_str != '\0') {
+    while (*ip_str != '\0') {
         if (*ip_str == ':') {
             return 1;
         }
