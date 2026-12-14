@@ -8,30 +8,43 @@
 #include <stdlib.h>
 #include <stdio.h>
 #include <errno.h>
+#include <string.h>
+#include <signal.h>
 
 #include "json-server.h"
 
-#define MAX_CLIENTS 25U
-#define MIN_CLIENT_STATE_CHUNK 4096U
+#define MAX_CLIENTS 50U
+#define MIN_READ_BUFFER_LEN 40096U
 
 extern int errno;
+
+volatile sig_atomic_t quit_flag = 0;
+
+void handler(int signum) {
+    quit_flag = 1;
+}
+
 
 int main (int argc, char *argv[]) {
     if (argc > 2) {
         fprintf(stderr, "usage: ./json-server-<OS>-<PROC> [IP_Addr]\r\n");
         return EXIT_FAILURE;
     }
+
+    signal(SIGINT, handler);
     
     struct addrinfo hints = {0}, *addr;
     int fd, n, m;
-    char buf[81];
     struct pollfd clients[MAX_CLIENTS + 1];
+
+    // NOTE: Idx 0 is listening socket and won't be used
+    Client_Data client_data[MAX_CLIENTS + 1];   
+    
 
      /* NOTE: This program, the "server" will passively wait for other processes
      *       on other computers to connect to it. The server need not know the
      *       clients' addresses or ports, but it does need to bind a socket to
      *       a specific port to which the clients can connect. */
-    
     const char *ip;
     if (argc == 2) {
         ip = argv[1];
@@ -118,62 +131,206 @@ int main (int argc, char *argv[]) {
      *       responsibility to try to send the rest later. */
 
      // Event Loop
-    while (poll(clients, m, m > 1 ? -1 : 30000)) {
-        int i;
+    while (!quit_flag) {
+        if (poll(clients, m, -1) == -1) {
+            if (errno == EINTR) {continue;}
 
-        /* NOTE: Since "poll" doesn't know whether or not one client is more
-         *       important than another, it only tells us that at least one
-         *       client is ready; it doesn't tell us which client is ready. */
-        for (i = 0; i < m; i++) {
+            perror("poll");
+            break;
+        }
+
+        /* NOTE: "poll" only tells us that at least one client is ready; it 
+                 doesn't tell us which client is ready. */
+        for (int i = 0; i < m; i++) {
             if (clients[i].revents & POLLIN) {
                 if (i == 0) {
-                    /* NOTE: If we cared to know information about the client,
-                     *       such as its address, we could pass pointers to
-                     *       structures to be populated with that data. */
-                    clients[m].fd = accept(clients[i].fd, NULL, NULL);
+                    int new_fd = accept(clients[i].fd, NULL, NULL);
+                    if (new_fd == -1) {
+                        continue;
+                    }
+
+                    if (m == MAX_CLIENTS + 1) {
+                        // TODO: Add realloc to increase size of array and handle more clients
+                        
+                        close(new_fd);
+                        continue;
+                    }
 
                     /* MALLOC some memory so we can track the state and contents
                      of the read and write buffers for this new client */
-                    // malloc(MIN_CLIENT_STATE_CHUNK);
+                    char *new_req = malloc(MIN_READ_BUFFER_LEN);
+                    if (new_req == NULL) {
+                        close(new_fd);
+                        continue;
+                    }
 
-
-                    /* NOTE: This creates a new socket connected to the client,
-                     *       so that the existing socket remains bound and
-                     *       listening for additional connections. */
+                    fcntl(new_fd, F_SETFL, O_NONBLOCK);
+                    clients[m].fd = new_fd; 
                     clients[m].events = POLLIN;
-                    fcntl(clients[m].fd, F_SETFL, O_NONBLOCK);
+                    clients[m].revents = 0;
+
+                    // Fill out client data struct
+                    client_data[m].request = new_req;
+                    client_data[m].req_len = 0;
+                    client_data[m].response = NULL;
+                    client_data[m].resp_len = 0;
+                    client_data[m].req_capacity = MIN_READ_BUFFER_LEN;
+                    client_data[m].bytes_sent = 0;
+                    client_data[m].quit_after = 0;
+
                     m++;
                 }
                 else {
-                    // Reading request state. blocking.
-                    while ((n = read(clients[i].fd, buf, 80)) > 0) {
-                        buf[n] = '\0';
-                        printf("%s\n", buf);
+                    /* Client Loop 
+
+                        Server: Read -> Parse -> Create Response -> 
+                                Write -> Close Connection
+                    */
+
+                    // Client is in the READ state
+                    if (clients[i].revents & POLLIN) {
+                        n = read(clients[i].fd, 
+                            client_data[i].request + client_data[i].req_len, 
+                            client_data[i].req_capacity - 1 - client_data[i].req_len);
+                        
+                        if (n == 0 || (n == -1 && errno != EAGAIN)) {
+                            remove_client(clients, client_data, i, &m);
+                            i--;
+                            continue;
+                        }
+
+                        if (n == -1) {
+                            continue;
+                        }
+
+                        client_data[i].req_len += n;
+                        client_data[i].request[client_data[i].req_len] = '\0';
+
+                        char *result = strstr(client_data[i].request, "\r\n\r\n");
+                        if (result == NULL) {continue;}
+
+                        // Parse Request & Create Response
+                        Request_Type req_type = check_request(&client_data[i]);
+
+                        // Allocate a buffer and put response in it
+                        if (build_response(&client_data[i], req_type) == -1) {
+                            remove_client(clients, client_data, i, &m);
+                            i--;
+                            continue;
+                        }
+
+                        clients[i].events = POLLOUT;
                     }
 
-                    /* NOTE: With the client descriptors set to non-blocking,
-                     *       there are two ways to break the above loop: either
-                     *       the connection is closed or there is no data
-                     *       available yet. */
-                    if (n == 0 || errno != EAGAIN) {
-                        close(clients[i].fd);
-                        clients[i] = clients[m - 1];
-                        m--;
-                        
-                    }
                 }
+            }
+            else if (clients[i].revents & POLLOUT) {
+                uint32_t b_sent = client_data[i].bytes_sent;
+                ssize_t written = write(clients[i].fd, 
+                    client_data[i].response + b_sent, 
+                    client_data[i].resp_len - b_sent);
+                
+                if (written < 0) {
+                    if (errno == EAGAIN) {continue;}
+
+                    remove_client(clients, client_data, i, &m);
+                    i--;
+                    continue;
+                }
+
+
+                if (written + b_sent == client_data[i].resp_len) {
+                    if (client_data[i].quit_after || quit_flag) {
+                        quit_flag = 1;
+                        break;
+                    }
+                    
+                    remove_client(clients, client_data, i, &m);
+                    i--;
+                    continue;
+                } 
+
+                client_data[i].bytes_sent += written;
+                continue;
             }
         }
     }
 
 
-
-    close(fd);
+    server_shutdown(clients, client_data, m);
     freeaddrinfo(addr);
     return EXIT_SUCCESS;
 }
 
 
+/* Classifies the request line. 
+
+    Should be called only after "\r\n\r\n" has been read.
+    Modifies the request buffer by inserting '\0' characters.
+*/
+int check_request(Client_Data *client) {
+    char *req = client->request;
+    
+    /* Turn the line into multiple strings for <METHOD> <PATH> <VERSION>*/
+
+    // Find the end of the first line. We dont care about the rest of the lines in the request
+    char *eol = strstr(req, "\r\n");
+    if (eol == NULL) {
+        return REQ_BAD;
+    }    
+    *eol = '\0';
+    eol++;
+
+    char *path = strchr(req, ' ');
+    if (path == NULL) {
+        return REQ_BAD;
+    }
+    *path = '\0';
+    path++;
+
+    char *version = strchr(path, ' ');
+    if (version == NULL) {
+        return REQ_BAD;
+    }
+    *version = '\0';
+    version++;
+
+    /* Check if the METHOD and VERSION are all valid for this request. */
+    if (strcmp(req, "GET") != 0) {
+        return REQ_BAD;
+    }
+
+    if (strcmp(version, "HTTP/1.1") != 0 && strcmp(version, "HTTP1.1") != 0) {
+        return REQ_BAD;
+    }
+    
+    /* Check the PATH for valid request*/
+    if (strcmp(path, "/json/implemented.json") == 0) {
+        return REQ_IMPLEMENTED;
+    }
+
+    if (strcmp(path, "/json/about") == 0) {
+        return REQ_ABOUT;
+    }
+
+    if (strcmp(path, "/json/quit") == 0) {
+        client->quit_after = 1;
+        return REQ_QUIT;
+    }
+    
+    return REQ_NOT_FOUND;
+}
+
+void remove_client(struct pollfd *clients, Client_Data *client_data, int i, int *m) {
+    free(client_data[i].request);
+    free(client_data[i].response);
+    
+    close(clients[i].fd);
+    clients[i] = clients[*m - 1];
+
+    client_data[i] = client_data[*m - 1];
+    (*m)--;
+}
 
 int isIPv6(const char *ip_str) {
     while (*ip_str != '\0') {
@@ -185,5 +342,70 @@ int isIPv6(const char *ip_str) {
     return 0;
 }
 
+int build_response(Client_Data *client, Request_Type type) {
+    Client_Data *c = client;
+
+    char *status = "200 OK";
+    char *content_type = "application/json";
+    char *body = "";
+
+    // Create the response based on the request type
+    switch (type) {
+        case REQ_IMPLEMENTED:
+            body = implemented_json;
+            break;
+        case REQ_ABOUT:
+            body = about_json;
+            break;
+        case REQ_QUIT:
+            body = quit_json;
+            break;
+        
+        case REQ_BAD:
+            status = "400 Bad Request";
+            break;
+        case REQ_NOT_ALLOWED:
+            status = "405 Method Not Allowed";
+            break;
+        case REQ_NOT_FOUND:
+            status = "404 Not Found";
+            break;
+    }
+
+    char *format = 
+        "HTTP/1.1 %s\r\n"
+        "Content-Type: %s\r\n"
+        "Content-Length: %zu\r\n"
+        "Connection: close\r\n"
+        "\r\n"
+        "%s";
+
+    int len = snprintf(NULL, 0, format, status, content_type, strlen(body), body);
+    if (len < 0) {
+        return -1;
+    }
+
+    c->response = malloc(len + 1);   // Add 1 for '\0'
+    if (c->response == NULL) {
+        return -1;
+    }
+
+    snprintf(c->response, len + 1, format, status, content_type, strlen(body), body);
+    c->resp_len = len;
+    c->bytes_sent = 0;
+    return 0;
+}
 
 
+void server_shutdown(struct pollfd *clients, Client_Data *client_data, int m) {
+    close(clients[0].fd);
+
+    for (int i = 1; i < m; i++) {
+        free(client_data[i].request);
+        free(client_data[i].response);
+        
+        close(clients[i].fd);
+    }
+
+    printf("Server exiting cleanly.\n");
+}

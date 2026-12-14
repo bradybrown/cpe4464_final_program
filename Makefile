@@ -23,21 +23,16 @@ endif
 
 all: json-server-$(EXEC_SUFFIX)
 
-json-server-$(EXEC_SUFFIX): json-server.c
+json-server-$(EXEC_SUFFIX): json-server.c json-server.h
 	$(CC) $(CFLAGS) $(OSINC) $(OSLIB) $(OSDEF) -o $@ json-server.c
 
 
-
-exp: exp.c
-	$(CC) $(CFLAGS) -o exp exp.c
-
-
 clean:
-	rm -rf trace-* trace-*.dSYM
+	rm -rf json-server-* json-server-*.dSYM
 
 
 handin: README
-	~bellardo/bin/rcvhandin bellardo fp README json-server.c smartalloc.c smartalloc.h  Makefile
+	~bellardo/bin/rcvhandin bellardo fp README json-server.c json-server.h  Makefile
 
 
 
