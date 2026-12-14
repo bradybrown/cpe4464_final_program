@@ -24,7 +24,7 @@ endif
 all: json-server-$(EXEC_SUFFIX)
 
 json-server-$(EXEC_SUFFIX): json-server.c json-server.h
-	$(CC) $(CFLAGS) $(OSINC) $(OSLIB) $(OSDEF) -o $@ json-server.c
+	$(CC) $(CFLAGS) $(OSINC) $(OSLIB) $(OSDEF) -o $@ json-server.c smartalloc.c
 
 
 clean:
@@ -32,7 +32,7 @@ clean:
 
 
 handin: README
-	~bellardo/bin/rcvhandin bellardo fp README json-server.c json-server.h  Makefile
+	~bellardo/bin/rcvhandin bellardo fp README json-server.c json-server.h  Makefile smartalloc.c smartalloc.h
 
 
 

@@ -11,6 +11,7 @@
 #include <string.h>
 #include <signal.h>
 
+#include "smartalloc.h"
 #include "json-server.h"
 
 #define MAX_CLIENTS 50U
@@ -158,7 +159,7 @@ int main (int argc, char *argv[]) {
 
                     /* MALLOC some memory so we can track the state and contents
                      of the read and write buffers for this new client */
-                    char *new_req = malloc(MIN_READ_BUFFER_LEN);
+                    char *new_req = smartalloc(MIN_READ_BUFFER_LEN, "json-server", __LINE__, 0);
                     if (new_req == NULL) {
                         close(new_fd);
                         continue;
@@ -322,8 +323,8 @@ int check_request(Client_Data *client) {
 }
 
 void remove_client(struct pollfd *clients, Client_Data *client_data, int i, int *m) {
-    free(client_data[i].request);
-    free(client_data[i].response);
+    smartfree(client_data[i].request,"json-server", __LINE__);
+    smartfree(client_data[i].response,"json-server", __LINE__);
     
     close(clients[i].fd);
     clients[i] = clients[*m - 1];
@@ -385,7 +386,7 @@ int build_response(Client_Data *client, Request_Type type) {
         return -1;
     }
 
-    c->response = malloc(len + 1);   // Add 1 for '\0'
+    c->response = smartalloc(len + 1, "json-server", __LINE__, 0);   // Add 1 for '\0'
     if (c->response == NULL) {
         return -1;
     }
@@ -401,8 +402,8 @@ void server_shutdown(struct pollfd *clients, Client_Data *client_data, int m) {
     close(clients[0].fd);
 
     for (int i = 1; i < m; i++) {
-        free(client_data[i].request);
-        free(client_data[i].response);
+        smartfree(client_data[i].request,"json-server", __LINE__);
+        smartfree(client_data[i].response,"json-server", __LINE__);
         
         close(clients[i].fd);
     }
