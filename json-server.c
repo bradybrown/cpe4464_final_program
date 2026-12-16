@@ -51,7 +51,11 @@ int main (int argc, char *argv[]) {
         ip = argv[1];
         hints.ai_family = isIPv6(ip) ? AF_INET6 : AF_INET;
         hints.ai_flags = AI_NUMERICHOST;
-
+    }
+    else {
+        ip = NULL;
+        hints.ai_family = AF_INET6;
+        hints.ai_flags = AI_PASSIVE;
     }
      
     hints.ai_socktype = SOCK_STREAM;
