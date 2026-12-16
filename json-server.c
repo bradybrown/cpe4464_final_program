@@ -53,18 +53,6 @@ int main (int argc, char *argv[]) {
         hints.ai_flags = AI_NUMERICHOST;
 
     }
-    
-    if (argc == 1) {
-        int ipv6_only = 0;
-
-        if (setsockopt(fd, IPPROTO_IPV6, IPV6_V6ONLY,
-                    &ipv6_only, sizeof(ipv6_only)) == -1) {
-            perror("setsockopt IPV6_V6ONLY");
-            freeaddrinfo(addr);
-            close(fd);
-            return EXIT_FAILURE;
-        }
-    }
      
     hints.ai_socktype = SOCK_STREAM;
     int result = getaddrinfo(ip, "0", &hints, &addr);
@@ -80,6 +68,19 @@ int main (int argc, char *argv[]) {
         close(fd);
         return EXIT_FAILURE;
     }
+
+    if (argc == 1) {
+        int ipv6_only = 0;
+
+        if (setsockopt(fd, IPPROTO_IPV6, IPV6_V6ONLY,
+                    &ipv6_only, sizeof(ipv6_only)) == -1) {
+            perror("setsockopt IPV6_V6ONLY");
+            freeaddrinfo(addr);
+            close(fd);
+            return EXIT_FAILURE;
+        }
+    }
+
 
     if (bind(fd, addr->ai_addr, addr->ai_addrlen) == -1) {
         perror("bind");
